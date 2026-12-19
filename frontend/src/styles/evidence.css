@@ -1,0 +1,160 @@
+.lab {
+  overflow: hidden;
+  padding: 0;
+}
+.labHero {
+  padding: 26px;
+  background:
+    radial-gradient(ellipse at top right, #16546a, transparent 64%), #0c2041;
+  color: white;
+}
+.labHero small,
+.labHero .row span {
+  color: #8febdc;
+  font-size: 12px;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  margin: 0;
+}
+.labHero h2 {
+  font-size: clamp(22px, 3vw, 32px);
+  margin: 16px 0;
+}
+.numbers {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+}
+.numbers div {
+  font-size: 13px;
+  color: #bad0df;
+  border-top: 1px solid #ffffff35;
+  padding-top: 10px;
+}
+.numbers b {
+  font-size: 24px;
+  display: block;
+  color: white;
+}
+.switch {
+  display: flex;
+  overflow: auto;
+  border-bottom: 1px solid #dde4ee;
+  padding: 0 12px;
+}
+.switch button {
+  background: white;
+  border-radius: 0;
+  padding: 15px;
+  white-space: nowrap;
+  border-bottom: 3px solid transparent;
+}
+.switch [aria-pressed="true"] {
+  color: #204dd8;
+  border-color: #204dd8;
+}
+.labBody {
+  padding: 20px;
+}
+.signal {
+  border: 1px solid #dee6ee;
+  padding: 15px;
+  margin: 10px 0;
+  border-radius: 12px;
+}
+.signal p {
+  margin: 5px 0;
+}
+.signal.Review {
+  background: #fffbf4;
+  border-color: #f5dcb8;
+}
+.signal.Review small {
+  color: #985514;
+}
+.refs {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 7px;
+}
+.refs button {
+  font-size: 12px;
+  padding: 6px 10px;
+  background: #e7effc;
+  color: #224da6;
+}
+.flow {
+  display: grid;
+  grid-template-columns: 60px 1fr 100px;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 13px;
+}
+.flow i {
+  height: 10px;
+  border-radius: 6px;
+}
+.flow b {
+  text-align: right;
+}
+.sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+}
+.sources button {
+  display: block;
+  text-align: left;
+  background: #f3f6fb;
+}
+.sources img,
+dialog img {
+  width: 100%;
+  object-fit: contain;
+  background: #e6ebf2;
+}
+.sources img {
+  height: 122px;
+  margin-bottom: 8px;
+}
+dialog {
+  width: min(800px, 96vw);
+  border: 0;
+  border-radius: 15px;
+  padding: 24px;
+  color: #182a42;
+}
+dialog::backdrop {
+  background: #0a1737aa;
+}
+dialog pre,
+.messages p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+dialog pre {
+  font: 14px/1.6 monospace;
+}
+.chat {
+  width: min(410px, 90vw);
+  height: min(590px, calc(100dvh - 115px));
+}
+.chat .refs {
+  margin: 0 0 15px;
+}
+@media (max-width: 660px) {
+  .numbers {
+    grid-template-columns: 1fr 1fr;
+  }
+  .switch button {
+    padding: 11px 7px;
+    font-size: 12px;
+  }
+  .labHero,
+  .labBody {
+    padding: 14px;
+  }
+}

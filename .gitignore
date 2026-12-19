@@ -1,0 +1,9 @@
+.venv/
+*.sqlite*
+__pycache__/
+node_modules/
+.env
+.venv312/
+
+.env.*
+!.env.example
