@@ -13,6 +13,25 @@ if os.environ.get("TL_PREVIEW_CACHE_ONLY") == "1":
 else:
     from extract import process
 import settings
+from collections import deque
+from threading import Lock
+from time import monotonic
+
+# Shared across all public demo accounts in the single preview worker.
+_preview_calls = deque()
+_preview_lock = Lock()
+
+
+def _preview_call_allowed():
+    with _preview_lock:
+        now = monotonic()
+        while _preview_calls and _preview_calls[0] <= now - 3600:
+            _preview_calls.popleft()
+        if len(_preview_calls) >= 30 or (len(_preview_calls) >= 4 and now - _preview_calls[-4] < 60):
+            return False
+        _preview_calls.append(now)
+        return True
+
 from urllib.error import HTTPError
 
 labels = {
@@ -478,6 +497,9 @@ def answer(q, r, role="lender"):
         mode="Local retrieval",
     )
     if not refs or not settings.enabled():
+        return reply
+    if os.getenv("TL_PREVIEW_CACHE_ONLY") == "1" and not _preview_call_allowed():
+        reply["mode"] = "Demo limit reached · local retrieval"
         return reply
     try:
         data = dict(

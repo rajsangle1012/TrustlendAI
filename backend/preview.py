@@ -8,13 +8,15 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 # Never open an existing developer database in a public preview.
 sandbox = TemporaryDirectory(prefix="trustlend-")
 os.environ["TL_DB"] = str(Path(sandbox.name) / "preview.sqlite")
-os.environ["TL_SEND_SYNTHETIC"] = "NO"
+os.environ.setdefault("TL_SEND_SYNTHETIC", "NO")
 os.environ["TL_PREVIEW_CACHE_ONLY"] = "1"
-os.environ.pop("NVIDIA_API_KEY", None)
+
 import shutil
 shutil.copyfile(Path(__file__).with_name("portfolio.seed"), os.environ["TL_DB"])
 
 from main import app, dist
+
+from settings import enabled
 
 notice = """<style>
 body::before {display:block;background:#ffeab3;color:#352900;text-align:center;
@@ -23,6 +25,8 @@ body::before {content:"Reviewer preview • Fictional data • Read only • Use
 .entry .demo,.entry form>p:has(a),a[href$="-onboarding"],a[href="/new-application"]{display:none!important}
 form:not(.entry form,.chat form){opacity:.6;pointer-events:none}
 </style>"""
+if enabled():
+    notice = notice.replace("Use Lender or Borrower, then Sign in", "Tara may send questions and sample evidence to NVIDIA. Do not enter personal data.")
 html = (dist / "index.html").read_text(encoding="utf8").replace("</head>", notice+"</head>")
 
 
