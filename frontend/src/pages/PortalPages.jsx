@@ -1,7 +1,7 @@
 import { Desk, Assessment, Journal, Back } from "../components/Workbench";
 import LiveCapture, { Geo } from "../components/LiveCapture";
 import Evidence from "../components/Evidence";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import {
   User,
@@ -13,7 +13,7 @@ import {
   ArrowRight,
   Plus,
 } from "lucide-react";
-import { upload, coverage, checks, money } from "../api";
+import { api, upload, coverage, checks, money } from "../api";
 const borrowerSteps = [
   "Personal & Business Details",
   "Identity KYC",
@@ -122,6 +122,50 @@ function Picker({
     </div>
   );
 }
+function LiveScore({profile,full=false}) {
+  const [result, setResult] = useState(null);
+  const [retry,again] = useState(0);
+  const data=JSON.stringify(profile);
+  useEffect(()=>{
+    if(!Object.keys(JSON.parse(data).files||{}).length)return;
+    let active=true;
+    const timer=setTimeout(()=>{
+      api("score",JSON.parse(data)).then(value=>{
+        if(active) setResult({data,value})
+      }).catch(e=>{if(active)setResult({data,error:e.message})})
+    },350)
+    return ()=>{active=false; clearTimeout(timer)}
+  },[data,retry]);
+  if(!Object.keys(profile.files||{}).length) return null;
+  if(result?.data!==data)return <p role="status">Reading evidence and updating scores…</p>;
+  if(result.error)return <p role="alert">{result.error} <button type="button" onClick={()=>{setResult(null);again(n=>n+1)}}>Retry scoring</button></p>;
+  const a=result.value;
+  if(full)return <Assessment loan={{assessment:a}}/>;
+  return <section className="assessment" aria-live="polite">
+    <div className="row"><small>LIVE EVIDENCE READINESS</small><strong>{a.readiness}/100</strong></div>
+    <div className="track"><i style={{width:a.readiness+"%"}}/></div>
+    <p>Cash-flow risk · {a.risk==null?"Unassessed — needs three readable months with positive total credits.":a.risk+"/100"}</p>
+    <details><summary>See points and outstanding checks</summary>
+    {a.parts.map(([k,v,m])=><div className="row" key={k}><span>{k}</span><b>{v}/{m}</b></div>)}
+    <p>{a.missing.join(" · ")}</p><p>{a.reason}</p></details>
+  </section>
+}
+
+function LenderQueue({user,run}){
+  const [code,enter]=useState("");
+  return <>
+   {user.locked?.length>0 && <main style={{paddingBottom:0}}><section>
+    <h2>New private requests ({user.locked.length})</h2>
+    <p>{user.locked.join(" · ")}</p>
+    <p>Enter the case code from the borrower’s Applications page to view one request in this browser.</p>
+    <form onSubmit={async e=>{e.preventDefault();if(await run("unlock",{code:code.trim()}))enter("")}}>
+    <input aria-label="Case code" type="password" autoComplete="off" required placeholder="Case code" value={code} onChange={e=>enter(e.target.value)}/>
+    <button className="primary">Open in queue</button></form>
+   </section></main>}
+   <Desk user={user}/>
+  </>
+}
+
 export function BorrowerOnboarding({ user, run }) {
   const [form, set] = useState({
     fullName: user.name,
@@ -178,6 +222,7 @@ export function BorrowerOnboarding({ user, run }) {
       <small>BORROWER &nbsp; / &nbsp; SAMPLE DATA ONLY</small>
       <h1>Business profile</h1>
       <Progress step={step} />
+      <LiveScore profile={form} />
       <form className="tl-card" onSubmit={submit}>
         <h2>
           <Icon />
@@ -625,6 +670,7 @@ export function NewApplication({ user, run }) {
             Send this profile and all attached evidence to{" "}
             {form.lenders.join(", ")}. Each institution reviews separately.
           </p>
+          {user.hosted && <p>Use fictional evidence only. Sign in as the selected lender in this browser after submitting. In another browser, use the case code under Applications. Anyone with that code and the assigned demo login can review the files.</p>}
           <Summary p={p} />
           <div className="row">
             <button onClick={() => toggle(false)}>Edit</button>
@@ -732,12 +778,12 @@ export function NewApplication({ user, run }) {
 const closed = (a) => ["Approved", "Rejected"].includes(a.status);
 const returned = (a) =>
   ["Request documents", "Return for correction"].includes(a.status);
-export function Dashboard({ user, tracking, updates }) {
+export function Dashboard({ user, tracking, updates, run }) {
   const [q, search] = useState(""),
     [status, filter] = useState("");
   const { loans, role, profile: p } = user,
     l = role === "lender";
-  if (l && !updates) return <Desk user={user} />;
+  if (l && !updates) return <LenderQueue user={user} run={run} />;
   const list = loans.filter(
     (a) =>
       (!status || a.status === status) &&
@@ -841,7 +887,7 @@ export function Dashboard({ user, tracking, updates }) {
             </>
           )}
           {!l && p.completed && !tracking && (
-            <Evidence key={JSON.stringify(p.files)} scope="profile" />
+            <><LiveScore profile={p} full/><Evidence key={JSON.stringify(p.files)} scope="profile" /></>
           )}
           <section>
             <h2>{l ? "Application queue" : "Funding requests"}</h2>
@@ -871,16 +917,21 @@ export function Dashboard({ user, tracking, updates }) {
               </p>
             )}
             {list.map((a) => (
-              <Link className="line" key={a.id} to={link(a)}>
+              <div key={a.id}>
+              <Link className="line" to={link(a)}>
                 <div>
                   <b>{l ? a.snapshot.businessName : a.bank}</b>
                   <p>
-                    {a.id} · {a.purpose} · {coverage(a.snapshot)}% coverage
+                    {a.id} · {a.purpose} · Readiness {a.assessment.readiness}/100 · Cash risk {a.assessment.risk==null?"Unassessed":a.assessment.risk+"/100"}
                   </p>
                 </div>
                 <strong>{money(a.amount)}</strong>
                 <span className="badge">{a.status} ↗</span>
               </Link>
+              {a.reviewCode && <details><summary>Private case code · {a.id}</summary>
+              <p>Only share with the intended reviewer. In another browser, sign in as {a.bank} and enter this code.</p>
+              <code>{a.reviewCode}</code></details>}
+              </div>
             ))}
           </section>
         </>
