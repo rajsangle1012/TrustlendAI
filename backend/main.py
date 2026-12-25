@@ -62,14 +62,22 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+class WorkspaceDB(sqlite3.Connection):
+    visitor = None
+
+
 def connect():
-    db = sqlite3.connect(db_path, timeout=10, check_same_thread=False)
+    db = sqlite3.connect(
+        db_path, timeout=10, check_same_thread=False, factory=WorkspaceDB
+    )
     db.row_factory = sqlite3.Row
     return db
 
 
 with closing(connect()) as db:
     db.executescript("""
+    CREATE TABLE IF NOT EXISTS review_links(loan TEXT PRIMARY KEY,code TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS review_access(loan TEXT, visitor TEXT, PRIMARY KEY(loan,visitor));
     CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY,loan TEXT,kind TEXT,note TEXT,at TEXT,author TEXT,resolved INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,email TEXT UNIQUE,secret TEXT,name TEXT,role TEXT,bank TEXT,profile TEXT DEFAULT '{}');
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,uid INTEGER,expires REAL);
@@ -177,7 +185,9 @@ class Entry(BaseModel):
 def annotate(key: str, data: Entry, u=User, db=DB):
     db.execute("BEGIN IMMEDIATE")
     row = db.execute("SELECT bank,status FROM loans WHERE id=?", (key,)).fetchone()
-    check(row and u["role"] == "lender" and row["bank"] == u["bank"])
+    check(
+        row and u["role"] == "lender" and row["bank"] == u["bank"] and visible(db, key)
+    )
     check(data.note.strip(), "Enter your reasoning", 422)
     check(row["status"] not in ["Approved", "Rejected"], "Case closed", 409)
     if data.kind == "Resolve":
@@ -199,9 +209,40 @@ def annotate(key: str, data: Entry, u=User, db=DB):
     return True
 
 
+def visible(db, key):
+    if not getattr(db, "visitor", None):
+        return True
+    return db.execute(
+        "SELECT 1 FROM review_links WHERE loan=?", (key,)
+    ).fetchone() is None or bool(
+        db.execute(
+            "SELECT 1 FROM review_access WHERE loan=? AND visitor=?", (key, db.visitor)
+        ).fetchone()
+    )
+
+
+class Access(BaseModel):
+    code: str = Field(min_length=12, max_length=48)
+
+
+@app.post("/api/unlock")
+def unlock(data: Access, u=User, db=DB):
+    check(u["role"] == "lender" and getattr(db, "visitor", None))
+    row = db.execute(
+        "SELECT loan FROM review_links JOIN loans ON loan=id WHERE bank=? AND code=?",
+        (u["bank"], data.code.strip()),
+    ).fetchone()
+    check(row, "Check the lender and the case code.", 403)
+    db.execute(
+        "INSERT OR IGNORE INTO review_access VALUES(?,?)", (row["loan"], db.visitor)
+    )
+    return True
+
+
 @app.get("/api/state")
 def state(u=User, db=DB):
     loans = []
+    locked = []
     if u["role"]:
         condition, value = (
             ("bank", u["bank"]) if u["role"] == "lender" else ("uid", u["id"])
@@ -209,7 +250,16 @@ def state(u=User, db=DB):
         for r in db.execute(
             f"SELECT * FROM loans WHERE {condition}=? ORDER BY rowid DESC", (value,)
         ):
+            if u["role"] == "lender" and not visible(db, r["id"]):
+                locked.append(r["id"])
+                continue
             item = json.loads(r["body"])
+            if u["role"] == "borrower" and getattr(db, "visitor", None):
+                link = db.execute(
+                    "SELECT code FROM review_links WHERE loan=?", (r["id"],)
+                ).fetchone()
+                if link:
+                    item["reviewCode"] = link[0]
             if "assessment" not in item:
                 item["assessment"] = assess(
                     item["snapshot"], report(db, item["snapshot"], r["uid"])
@@ -234,6 +284,8 @@ def state(u=User, db=DB):
         banks=banks,
         actions=actions,
         loans=loans,
+        locked=locked,
+        hosted=bool(getattr(db, "visitor", None)),
         taraModel=model() if enabled() else None,
     )
 
@@ -431,9 +483,13 @@ def view(fid: str, u=User, db=DB):
         check(
             u["role"] == "lender"
             and any(
-                fid in [f["id"] for f in json.loads(a[0])["snapshot"]["files"].values()]
+                visible(db, a["id"])
+                and fid
+                in [
+                    f["id"] for f in json.loads(a["body"])["snapshot"]["files"].values()
+                ]
                 for a in db.execute(
-                    "SELECT body FROM loans WHERE bank=? AND uid=?",
+                    "SELECT id,body FROM loans WHERE bank=? AND uid=?",
                     (u["bank"], r["uid"]),
                 )
             )
@@ -481,6 +537,11 @@ def create(data: Loan, u=User, db=DB):
                 json.dumps([dict(at=now(), status="Submitted", note="")]),
             ),
         )
+        if getattr(db, "visitor", None):
+            db.execute(
+                "INSERT INTO review_links VALUES(?,?)", (key, secrets.token_urlsafe(12))
+            )
+            db.execute("INSERT INTO review_access VALUES(?,?)", (key, db.visitor))
     return True
 
 
@@ -501,7 +562,7 @@ def change(key: str, data: Update, u=User, db=DB):
     check(data.version == len(history), "Record changed. Refresh and retry.", 409)
     check(data.note.strip(), "Add remarks first.", 422)
     if u["role"] == "lender":
-        check(u["bank"] == r["bank"] and data.status in actions)
+        check(u["bank"] == r["bank"] and data.status in actions and visible(db, key))
         if data.status == "Approved":
             check(
                 not internal(db, key)[1],
@@ -543,10 +604,38 @@ def dossier(scope, u, db):
         row
         and (
             (u["role"] == "borrower" and u["id"] == row["uid"])
-            or (u["role"] == "lender" and u["bank"] == row["bank"])
+            or (
+                u["role"] == "lender"
+                and u["bank"] == row["bank"]
+                and visible(db, scope)
+            )
         )
     )
     return json.loads(row["body"])["snapshot"], row["uid"]
+
+
+@app.post("/api/score")
+def draft_score(p: dict, u=User, db=DB):
+    check(u["role"] == "borrower")
+    incoming = p.pop("files", {})
+    check(isinstance(incoming, dict), "Invalid evidence", 422)
+    draft = {k: v for k, v in p.items() if isinstance(v, (str, int, float, bool))}
+    draft["files"] = {}
+    for slot, entry in incoming.items():
+        check(
+            slot in slots
+            and isinstance(entry, dict)
+            and isinstance(entry.get("id"), str),
+            "Invalid file",
+            422,
+        )
+        f = clean_file(entry["id"], u, db)
+        if slot in live_slots:
+            check(
+                f.get("capture", {}).get("slot") == slot, "Live capture required", 422
+            )
+        draft["files"][slot] = f
+    return assess(draft, report(db, draft, u["id"]))
 
 
 @app.get("/api/evidence/{scope}")
@@ -777,7 +866,9 @@ def showcase(response: Response, db=DB):
     return True
 
 
-@app.api_route("/assets/trustlend-intro.mp4", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route(
+    "/assets/trustlend-intro.mp4", methods=["GET", "HEAD"], include_in_schema=False
+)
 def product_intro():
     return FileResponse(root.parent / "TrustlendAI_Intro.mp4", media_type="video/mp4")
 

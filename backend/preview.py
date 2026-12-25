@@ -1,6 +1,8 @@
-"""Render demo. Shared examples are read-only. Signups use a separate temporary sandbox."""
+"""Render demo. Seeded cases are read-only. Submitted evidence requires lender assignment and browser access."""
 
 import asyncio
+import secrets
+import re
 import os
 import shutil
 import sqlite3
@@ -15,7 +17,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 sandbox = TemporaryDirectory(prefix="trustlend-")
 folder = Path(sandbox.name)
 shared = folder / "examples.sqlite"
-personal = folder / "practice.sqlite"
+
 shutil.copyfile(Path(__file__).with_name("portfolio.seed"), shared)
 os.environ["TL_DB"] = str(shared)
 # Load the normal extraction pipeline for new evidence, including OCR.
@@ -24,7 +26,7 @@ os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["OMP_NUM_THREADS"] = "1"
 os.environ.setdefault("TL_SEND_SYNTHETIC", "NO")
 
-from main import app, dist, session_db
+from main import app, dist, session_db, connect
 from settings import enabled
 from functools import lru_cache
 import extract
@@ -54,30 +56,14 @@ extract.engine = hosted_ocr
 os.environ["TL_PREVIEW_CACHE_ONLY"] = "1"
 analysis_slot = asyncio.Semaphore(1)
 
-shutil.copyfile(shared, personal)
-with closing(sqlite3.connect(personal)) as db:
-    with db:
-        for table in (
-            "users",
-            "loans",
-            "journal",
-            "files",
-            "analysis",
-            "captures",
-            "sessions",
-            "challenges",
-        ):
-            db.execute(f"DELETE FROM {table}")
-
-
-def database(path):
-    db = sqlite3.connect(path, timeout=10, check_same_thread=False)
-    db.row_factory = sqlite3.Row
-    return db
+with closing(connect()) as db:
+    seeded = {r[0] for r in db.execute("SELECT id FROM users")}
+    fixed_cases = {r[0] for r in db.execute("SELECT id FROM loans")}
 
 
 def scoped_session(request: Request):
-    with closing(database(request.state.db_path)) as db, db:
+    with closing(connect()) as db, db:
+        db.visitor = request.state.visitor
         yield db
 
 
@@ -85,7 +71,7 @@ app.dependency_overrides[session_db] = scoped_session
 
 notice = """<style>
 body::before{display:block;background:#e3f5ee;color:#134542;text-align:center;font:600 13px/1.5 system-ui;padding:8px}
-body::before{content:"Demo only. Use fictional documents and a test password. Live capture shares your camera and location. Practice applications stay separate from demo lenders. Accounts reset on restart."}
+body::before{content:"Demo only. Use fictional documents and a test password. Live capture shares your camera and location. Selected lenders can review submitted files in this browser or with your case code. Accounts reset on restart."}
 .entry .demo{display:none!important}
 .entry .signin form p a{display:inline-block;font-weight:700;text-decoration:underline;text-underline-offset:3px;color:#00695c}
 .entry .signin form p:has(a){margin:12px 0;text-align:center}
@@ -127,59 +113,57 @@ async def preview(request: Request, call_next):
             return error(
                 "Use a file of 16 MB or less." if upload else "Request too large.", 413
             )
-    auth = (
-        path in ("/api/auth/register", "/api/auth/login") and request.method == "POST"
-    )
-    target = shared
-    if auth:
-        try:
-            email = (await request.json())["email"].lower()
-            if not isinstance(email, str):
-                raise ValueError
-        except (KeyError, TypeError, ValueError, AttributeError):
-            return error("Enter a valid email.", 422)
-        with closing(database(shared)) as db:
-            existing = db.execute(
-                "SELECT 1 FROM users WHERE email=?", (email,)
-            ).fetchone()
-        if existing and path.endswith("/register"):
-            return error("This demo account already exists. Sign in instead.", 409)
-        if not existing:
-            target = personal
-            if path.endswith("/register"):
-                with closing(database(personal)) as db:
-                    if db.execute("SELECT COUNT(*) FROM users").fetchone()[0] >= 200:
-                        return error("Temporary demo is full. Use a demo login.", 429)
-    elif path.startswith("/api/"):
-        with closing(database(personal)) as db:
+    visitor = request.cookies.get("tl_review", "")
+    fresh = not re.fullmatch(r"[a-f0-9]{48}", visitor)
+    request.state.visitor = secrets.token_hex(24) if fresh else visitor
+    if request.method != "GET":
+        with closing(connect()) as db:
             row = db.execute(
                 "SELECT uid FROM sessions WHERE token=? AND expires>?",
                 (request.cookies.get("tl"), time.time()),
             ).fetchone()
-            if row:
-                target = personal
-    request.state.db_path = target
-    if request.method != "GET" and not auth:
+            if (
+                path == "/api/auth/register"
+                and db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+                >= len(seeded) + 200
+            ):
+                return error("Temporary demo is full.", 429)
         common = request.method == "POST" and (
-            path == "/api/logout" or path.startswith("/api/ask/")
+            path
+            in {
+                "/api/logout",
+                "/api/auth/register",
+                "/api/auth/login",
+                "/api/unlock",
+                "/api/score",
+            }
+            or path.startswith("/api/ask/")
         )
-        practice = target == personal and (request.method, path) in {
-            ("POST", "/api/role/borrower"),
-            ("PUT", "/api/profile"),
-            ("POST", "/api/loans"),
-            ("POST", "/api/file"),
-            ("POST", "/api/live"),
-            ("POST", "/api/camera/selfieVideo"),
-            ("POST", "/api/camera/businessVideo"),
-            ("POST", "/api/camera/businessPhoto"),
-        }
-        if not common and not practice:
+        practice = (
+            row
+            and row[0] not in seeded
+            and (request.method, path)
+            in {
+                ("POST", "/api/role/borrower"),
+                ("PUT", "/api/profile"),
+                ("POST", "/api/loans"),
+                ("POST", "/api/file"),
+                ("POST", "/api/live"),
+                ("POST", "/api/camera/selfieVideo"),
+                ("POST", "/api/camera/businessVideo"),
+                ("POST", "/api/camera/businessPhoto"),
+            }
+        )
+        review = (
+            request.method == "POST"
+            and path.startswith(("/api/loans/", "/api/journal/"))
+            and path.rstrip("/").split("/")[-1] not in fixed_cases
+        )
+        if not (common or practice or review):
             return error(
-                "Shared cases are read-only. Create a borrower account to enter details and capture evidence."
+                "The original sample records are read-only. Create a borrower account for a new request."
             )
-    if target == personal and (
-        path.startswith(("/api/evidence/", "/api/ask/")) or path == "/api/loans"
-    ):
+    if path.startswith(("/api/evidence/", "/api/ask/", "/api/loans", "/api/score")):
         async with analysis_slot:
             response = await call_next(request)
     else:
@@ -188,4 +172,13 @@ async def preview(request: Request, call_next):
         response.headers["Cache-Control"] = "no-store"
     if "set-cookie" in response.headers:
         response.headers["set-cookie"] += "; Secure"
+    if fresh and path.startswith("/api/"):
+        response.set_cookie(
+            "tl_review",
+            request.state.visitor,
+            secure=True,
+            httponly=True,
+            samesite="strict",
+            max_age=28800,
+        )
     return response
