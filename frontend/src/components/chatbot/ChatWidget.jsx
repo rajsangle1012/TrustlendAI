@@ -22,7 +22,7 @@ export default function ChatWidget({ user, loan }) {
       const token = Date.now();
       set((prev) => ({
         ...prev,
-        [key]: [...(prev[key] || []), { q, token, answer: "Retrieving…" }],
+        [key]: [...(prev[key] || []), { q, token, answer: "Checking this case…" }],
       }));
       try {
         const res = await api("ask/" + scope, { text: q });
@@ -86,7 +86,7 @@ export default function ChatWidget({ user, loan }) {
                     {id} ↗
                   </button>
                 ))}
-                <div className="refs">
+                {!!refs?.length && <details><summary>View sources ({refs.length})</summary><div className="refs">
                   {refs?.map((ref) => (
                     <button
                       type="button"
@@ -110,7 +110,7 @@ export default function ChatWidget({ user, loan }) {
                       [{ref}] Source
                     </button>
                   ))}
-                </div>
+                </div></details>}
               </div>
             ))}
             <div ref={end} />
@@ -146,17 +146,9 @@ export default function ChatWidget({ user, loan }) {
               </>
             ) : (
               <>
-                <button onClick={() => ask("Summarize this case")}>
-                  Summary
-                </button>{" "}
-                <button onClick={() => ask("Why flagged?")}>Flags</button>{" "}
-                <button onClick={() => ask("Cash flow")}>Cash flow</button>{" "}
-                <button onClick={() => ask("Next steps?")}>Next steps</button>
-                {loan && (
-                  <button onClick={() => ask("Explain both scores")}>
-                    Scores
-                  </button>
-                )}
+                <button onClick={() => ask("Why is approval pending?")}>Why pending?</button>{" "}
+                <button onClick={() => ask("Next steps?")}>Next steps</button>{" "}
+                {loan && <button onClick={() => ask("Explain both scores")}>Scores</button>}
                 {l && loan && (
                   <button onClick={() => ask("Draft a request")}>
                     Draft request
