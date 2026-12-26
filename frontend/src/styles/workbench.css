@@ -706,3 +706,17 @@ button.watchIntro:hover { background: #195258; border-color: #91ddc6; }
   .demoThumb span{padding:7px}
   .watchIntro small{font-size:11px}
 }
+
+/* Single filter row and focused case navigation. */
+.compactFilters,.caseNav{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.caseNav{margin:10px 0 16px;border-bottom:1px solid var(--edge);padding-bottom:10px}
+.compactFilters button,.caseNav button,.compactFilters button.routecell{display:inline-flex;align-items:center;gap:6px;border:0;box-shadow:none;border-radius:7px;padding:10px 12px;width:auto;min-height:0;background:transparent;color:var(--muted);font-size:14px;font-weight:600}
+.compactFilters button span,.compactFilters button.routecell span{display:inline;font-size:12px;color:inherit;opacity:.86}
+.compactFilters button:hover,.caseNav button:hover{background:#eff6f3}
+.compactFilters button[aria-pressed=true],.caseNav button[aria-pressed=true]{color:white;background:#07574f}
+.inspectCase{color:var(--teal);background:#deefe9;padding:13px 18px;border-radius:8px}
+.caseGrid [hidden]{display:none!important}
+.caseGrid h2,.messages p{overflow-wrap:anywhere}
+.messages p{white-space:pre-line}
+.messages summary{font-size:13px;cursor:pointer;color:var(--teal)}
+@media(max-width:760px){.caseNav button,.compactFilters button,.compactFilters button.routecell{padding:8px;font-size:13px}}
