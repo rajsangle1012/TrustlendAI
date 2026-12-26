@@ -604,7 +604,7 @@ function Summary({ p }) {
   return (
     <>
       <div className="banner">
-        <strong>{coverage(p)}% evidence coverage</strong>
+        <strong>{coverage(p)}% of requested uploads and details supplied</strong>
         <p>Includes optional items. Document authenticity is unverified.</p>
         <progress value={coverage(p)} max="100" />
       </div>
@@ -875,11 +875,11 @@ export function Dashboard({ user, tracking, updates, run }) {
                   </div>
                   <progress max="100" value={coverage(p)} />
                   <p>
-                    {coverage(p)}% evidence coverage ·{" "}
+                    {coverage(p)}% of requested uploads and details supplied ·{" "}
                     {checks(p)
                       .filter((x) => !x[1])
                       .map((x) => x[0])
-                      .join(", ") || "All items supplied"}{" "}
+                      .join(", ") || "Field checks are scored separately"}{" "}
                     {coverage(p) < 100 ? "outstanding" : ""}
                   </p>
                 </div>
@@ -942,6 +942,13 @@ export function Dashboard({ user, tracking, updates, run }) {
 export function Review({ loan: a, user, run }) {
   const [file, set] = useState();
   const [decision, decide] = useState("");
+  const [tab, choose] = useState("Overview");
+  useEffect(()=>{
+    choose("Overview");
+    function openSource(e){if(e.detail.scope===a?.id)choose("Evidence")}
+    window.addEventListener("source",openSource);
+    return ()=>window.removeEventListener("source",openSource);
+  },[a?.id]);
   if (!a) return <main>Request unavailable.</main>;
   const l = user.role === "lender";
   return (
@@ -956,6 +963,9 @@ export function Review({ loan: a, user, run }) {
       </div>
       <div className="caseGrid">
         <div>
+          {l && <div className="caseNav">{["Overview","Evidence","History","Staff notes"].map(k=>
+            <button key={k} type="button" aria-pressed={tab===k} onClick={()=>choose(k)}>{k}{k==="Staff notes" && a.flags?.length>0?" ("+a.flags.length+")":""}</button>)}</div>}
+          <div hidden={l && tab!=="Overview"}>
           <Assessment loan={a} />
           <section>
             <h2>
@@ -976,7 +986,10 @@ export function Review({ loan: a, user, run }) {
               <Summary p={a.snapshot} />
             </details>
           </section>
-          <Evidence scope={a.id} />
+          {l && <button className="inspectCase" onClick={()=>choose("Evidence")}>Check extracted fields and originals →</button>}
+          </div>
+          <div hidden={l && tab!=="Evidence"}><Evidence key={a.history.length} scope={a.id} /></div>
+          <div hidden={l && tab!=="History"}>
           <section>
             <h2>Review history</h2>
             {a.history.map((h) => (
@@ -989,9 +1002,10 @@ export function Review({ loan: a, user, run }) {
               </div>
             ))}
           </section>
+          </div>
+          {l && <div hidden={tab!=="Staff notes"}><Journal loan={a} run={run} /></div>}
         </div>
         <div className="caseRail">
-          {l && <Journal loan={a} run={run} />}
           {!closed(a) && (l || returned(a)) && (
             <form
               className="tl-card"
@@ -1021,7 +1035,7 @@ export function Review({ loan: a, user, run }) {
                 );
               }}
             >
-              <h2>{l ? "Send a decision" : "Respond to the lender"}</h2>
+              <h2>{l ? "Record decision" : "Respond to the lender"}</h2>
               {l ? (
                 <label>
                   Next action
