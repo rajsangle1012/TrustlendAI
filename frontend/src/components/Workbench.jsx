@@ -3,10 +3,6 @@ import { Link } from "react-router-dom";
 import {
   Flag,
   ChevronRight,
-  MapPin,
-  ClipboardCheck,
-  FileSearch,
-  ArrowUpRight,
   Wallet,
   Search,
   ArrowLeft,
@@ -15,8 +11,8 @@ import {
 import { money } from "../api";
 
 const routes = ["Digital review", "Desk review", "Site review"];
-const describe = ["Records aligned", "Clarify remotely", "Check premises"];
-const icons = [ClipboardCheck, FileSearch, MapPin];
+
+
 const date = (s) =>
   new Date(s).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 const closed = (a) => ["Approved", "Rejected"].includes(a.status);
@@ -88,56 +84,13 @@ export function Desk({ user }) {
           </div>
         </div>
       </div>
-      <div className="routebar">
-        {groups.map((group, i) => {
-          const Icon = icons[i];
-          return (
-            <button
-              key={i}
-              className={"routecell " + ["Green", "Amber", "Red"][i]}
-              aria-pressed={bucket === routes[i]}
-              onClick={() => change(routes[i])}
-            >
-              <span>
-                <Icon size={18} />
-                {routes[i]} <ArrowUpRight size={15} />
-              </span>
-              <strong>{group.length}</strong>
-              {describe[i]}
-              <div className="track">
-                <i
-                  style={{
-                    width: (100 * group.length) / (active.length || 1) + "%",
-                  }}
-                />
-              </div>
-            </button>
-          );
-        })}
-      </div>
-      <div className="caption">
-        Suggested review path for {active.length} open cases. Site review means
-        confirming the location before scheduling a visit.
-      </div>
       <section className="ledger">
-        <div className="row tabs">
-          {[
-            ["All", rows.length],
-            ["Active", active.length],
-            ["Flags", rows.filter((a) => a.flags.length).length],
-          ].map(([v, count]) => (
-            <button
-              key={v}
-              onClick={() => change(v)}
-              aria-pressed={bucket === v}
-            >
-              {v} <span>{count}</span>
-            </button>
+        <div className="row tabs compactFilters" aria-label="Filter applications">
+          {[["All", rows.length],["Active",active.length],...routes.map((r,i)=>[r,groups[i].length]),["Flags",rows.filter(a=>a.flags.length).length]].map(([v,count])=>(
+            <button key={v} aria-pressed={bucket===v}
+              className={routes.includes(v)?"routecell "+["Green","Amber","Red"][routes.indexOf(v)]:""}
+              onClick={()=>change(v)}>{v} <span>{count}</span></button>
           ))}
-          <span>
-            {list.length} results{" "}
-            {routes.includes(bucket) ? " · " + bucket : ""}
-          </span>
         </div>
         <div className="tools">
           <div>
@@ -234,7 +187,7 @@ export function Desk({ user }) {
           </div>
         )}
         <footer>
-          Higher cash risk indicates more cash-flow stress. N/A means
+          {list.length} results · Higher cash risk indicates more cash-flow stress. N/A means
           insufficient records. Scores are illustrative and never decide a loan.
         </footer>
       </section>
