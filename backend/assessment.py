@@ -9,7 +9,9 @@ def assess(p, r):
 
     def found(slot, key):
         return any(
-            f["key"] == key and r["sources"][f["ref"] - 1]["slot"] == slot
+            not f.get("uncertain")
+            and f["key"] == key
+            and r["sources"][f["ref"] - 1]["slot"] == slot
             for f in facts
         )
 
@@ -23,26 +25,31 @@ def assess(p, r):
         missing.append(title)
         return 0
 
-    docs = (
-        item(
-            found("panFile", "panLast4") and found("panFile", "fullName"),
-            "Readable PAN",
-            10,
-        )
-        + item(
-            found("aadhaarFile", "aadhaarLast4") and found("aadhaarFile", "fullName"),
-            "Masked identity proof",
-            10,
-        )
-        + item(
-            any(
-                found(k, "businessName") and found(k, "businessAddress")
-                for k in ["gstFile", "registrationFile", "udyamFile"]
-            ),
-            "Registration with address",
-            10,
-        )
+    def document(slot, number, name):
+        number_ok = found(slot, number)
+        name_ok = found(slot, "fullName")
+        if not (number_ok and name_ok):
+            missing.append(
+                name
+                + " · "
+                + (
+                    "name and number"
+                    if not (number_ok or name_ok)
+                    else "name" if number_ok else "number"
+                )
+            )
+        return 6 * number_ok + 4 * name_ok
+
+    docs = document("panFile", "panLast4", "PAN") + document(
+        "aadhaarFile", "aadhaarLast4", "Masked identity"
     )
+    business = max(
+        5 * found(k, "businessName") + 5 * found(k, "businessAddress")
+        for k in ("gstFile", "registrationFile", "udyamFile")
+    )
+    if business < 10:
+        missing.append("Registration with business name and address")
+    docs += business
     media = sum(
         item(files.get(k, {}).get("capture"), label, pts)
         for k, label, pts in [
@@ -68,6 +75,11 @@ def assess(p, r):
     )
     conflict = [f for f in errors if f["title"] != "Negative net flow"]
     consistent = max(0, 10 - 3 * len(conflict)) if docs == 30 else 0
+    pan_check = next(
+        (x for x in checks if x["title"] == "Business PAN comparison"), None
+    )
+    if docs < 30 and pan_check and pan_check["status"] == "Match" and not conflict:
+        consistent = 3
     parts = [
         ["Documents", docs, 30],
         ["Site & identity media", media, 20],
@@ -143,6 +155,20 @@ def assess(p, r):
         route = "Digital review"
         reason = "Core records and site evidence agree. No automated exceptions."
         nextstep = "Review the statement and repayment obligations remotely. No site visit suggested."
+    if (
+        band == "Amber"
+        and conflict
+        and conflict[0]["title"]
+        in ("Unmapped document", "OCR confidence", "Statement format", "PAN name")
+    ):
+        nextstep = (
+            "Review the original statement and request three readable months of transactions."
+            if conflict[0]["title"] == "Statement format"
+            else "Compare the scan with the extracted fields. Request a legible copy if the missing details cannot be read."
+        )
+    if band == "Amber" and pan_check and pan_check["status"] == "Review":
+        reason = pan_check["detail"]
+        nextstep = "Confirm the business structure and check the PAN on the original registration."
     return dict(
         readiness=sum(x[1] for x in parts),
         parts=parts,

@@ -83,6 +83,83 @@ def guide(text, loan, private, lender):
         )
 
     if re.search(
+        r"what went wrong|why is this|what is wrong|explain the reason|how to fix|approv|reject|declin|denied|block|hold up|holding|pending|stuck|why not|why can|what now|what else|what should|how (?:do|can) i (?:fix|resolve)|^why[? ]*$",
+        text,
+    ):
+        status = loan["status"]
+        last = loan["history"][-1].get("note", "").strip()
+        if status in ("Approved", "Rejected"):
+            return response(
+                f"The lender recorded this as {status.lower()}. "
+                + (
+                    "Their remark was “" + last + "”"
+                    if last
+                    else "There is no recorded reason. Ask the lender for clarification."
+                ),
+                [],
+            )
+        if status in ("Request documents", "Return for correction"):
+            return response(
+                (
+                    "You're waiting for the borrower. "
+                    if lender
+                    else "The lender needs a response from you. "
+                )
+                + last
+                + (
+                    " Review the reply before deciding."
+                    if lender
+                    else " Open this request, add your reply and resubmit."
+                ),
+                [],
+            )
+        parts = []
+        if lender and private:
+            parts.append(
+                f"Approval is blocked by {len(private)} open staff flag(s). Resolve this first: "
+                + private[-1]["note"]
+            )
+        if status == "Physical underwriting":
+            parts.append("A field review is pending. " + last)
+        if a["band"] == "Green":
+            parts.append(
+                "The automated checks found no further issue. The lender still needs to review the loan and record a decision."
+            )
+        else:
+            parts.append(
+                ("The lender hasn’t recorded a final decision. " if not parts else "")
+                + a["reason"]
+            )
+        if a["missing"] and not a["reason"].startswith("Missing:"):
+            parts.append("Still needed: " + ", ".join(a["missing"][:4]) + ".")
+        if a["risk"] is None:
+            parts.append(
+                "Cash flow is unassessed. We need three readable statement months with positive total credits."
+            )
+        elif a["risk"] >= 30:
+            parts.append(
+                f"Cash-flow risk is {a['risk']}/100. "
+                + max(a["drivers"], key=lambda x: x[1])[0]
+                + "."
+            )
+        parts.append(
+            "Next step: "
+            + (
+                a["next"]
+                if lender
+                else (
+                    "Confirm the operating address and share a recent lease or utility bill."
+                    if a["band"] == "Red"
+                    else (
+                        "Check the original documents and contact your lender about the outstanding checks."
+                        if a["missing"] or a["exceptions"]
+                        else "Wait for the lender’s decision."
+                    )
+                )
+            )
+        )
+        return response("\n".join(parts))
+    if re.search(
         r"predict|odds|chance|probability|eligible|eligibility|should i approve|should i reject",
         text,
     ):

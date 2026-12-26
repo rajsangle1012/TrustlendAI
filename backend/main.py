@@ -260,7 +260,10 @@ def state(u=User, db=DB):
                 ).fetchone()
                 if link:
                     item["reviewCode"] = link[0]
-            if "assessment" not in item:
+            if "assessment" not in item or (
+                r["status"] not in ("Approved", "Rejected")
+                and item.get("rulesVersion") != 2
+            ):
                 item["assessment"] = assess(
                     item["snapshot"], report(db, item["snapshot"], r["uid"])
                 )
@@ -524,7 +527,10 @@ def create(data: Loan, u=User, db=DB):
         check(bank in banks, "Unknown lender", 422)
         key = "TL-" + group + "-" + str(banks.index(bank) + 1)
         body = dict(
-            snapshot=p, assessment=assessment, **data.model_dump(exclude={"lenders"})
+            snapshot=p,
+            rulesVersion=2,
+            assessment=assessment,
+            **data.model_dump(exclude={"lenders"}),
         )
         db.execute(
             "INSERT INTO loans VALUES(?,?,?,?,?,?)",
@@ -666,6 +672,20 @@ def ask(scope: str, q: Question, u=User, db=DB):
             return local(f"{u['name']} · {u['bank'] or u['role']}")
         items = state(u, db)["loans"]
         if u["role"] == "lender":
+            for item in items:
+                if re.search(r"\b" + re.escape(item["id"].lower()) + r"\b", text):
+                    return {
+                        **ask(item["id"], q, u, db),
+                        "links": [item["id"]],
+                        "refs": [],
+                    }
+            if re.search("approv|reject|declin|blocked|pending", text):
+                return dict(
+                    text="Which application do you mean? Open one below or include the case ID in your question.",
+                    mode="Your queue",
+                    refs=[],
+                    links=[i["id"] for i in items[:5]],
+                )
             return queue_reply(items, text)
         if not items:
             return local(
@@ -679,7 +699,10 @@ def ask(scope: str, q: Question, u=User, db=DB):
     if scope != "profile":
         row = db.execute("SELECT * FROM loans WHERE id=?", (scope,)).fetchone()
         body = json.loads(row["body"])
-        if "assessment" not in body:
+        if "assessment" not in body or (
+            row["status"] not in ("Approved", "Rejected")
+            and body.get("rulesVersion") != 2
+        ):
             body["assessment"] = assess(p, report(db, p, uid))
         guided = guide(
             text,
@@ -715,9 +738,19 @@ def ask(scope: str, q: Question, u=User, db=DB):
             return local(
                 f"{p['fullName']} · {p['businessName']} → {row['bank']}\nINR {body['amount']:,} · {body['months']} months · {body['rate']}% requested · {body['purpose']}"
             )
+    if scope == "profile" and re.search("approv|reject|declin|blocked|pending", text):
+        items = state(u, db)["loans"]
+        matches = [i for i in items if i["id"].lower() in text]
+        if len(matches) == 1 or len(items) == 1:
+            return {**ask((matches or items)[0]["id"], q, u, db), "refs": []}
+        return local(
+            "Open the specific application to see its lender feedback."
+            if items
+            else "No application has been submitted yet. Finish your profile and choose a lender first."
+        )
     if scope == "profile" and not p.get("completed"):
         instructions = [
-            "Complete personal and business details. Use the fill sample button for fictional information.",
+            "Complete personal and business details. Use fictional information only.",
             "From samples, select Identity.jpg for PAN (111A) and Aadhaar.pdf for masked identity (1234). Enter only the endings.",
             "Attach samples/Registration.pdf under Registration proof. You can leave GSTIN and Udyam blank. The address on the proof is compared with the address you entered.",
             "Attach samples/Statement.pdf and tick consent. Enter average monthly incoming credits, before expenses. Account access is simulated.",

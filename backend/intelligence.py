@@ -4,12 +4,18 @@ import re, math, os, json, urllib.request
 from decimal import Decimal
 from collections import Counter
 from datetime import date
+
 if os.environ.get("TL_PREVIEW_CACHE_ONLY") == "1":
+
     def process(db, fid, uid):
-        row = db.execute("SELECT a.result FROM analysis a JOIN files f ON f.id=a.fid WHERE a.fid=? AND f.uid=?", (fid, uid)).fetchone()
+        row = db.execute(
+            "SELECT a.result FROM analysis a JOIN files f ON f.id=a.fid WHERE a.fid=? AND f.uid=?",
+            (fid, uid),
+        ).fetchone()
         if not row:
             raise ValueError("Sample has no cached analysis")
         return json.loads(row[0])
+
 else:
     from extract import process
 import settings
@@ -27,27 +33,17 @@ def _preview_call_allowed():
         now = monotonic()
         while _preview_calls and _preview_calls[0] <= now - 3600:
             _preview_calls.popleft()
-        if len(_preview_calls) >= 30 or (len(_preview_calls) >= 4 and now - _preview_calls[-4] < 60):
+        if len(_preview_calls) >= 30 or (
+            len(_preview_calls) >= 4 and now - _preview_calls[-4] < 60
+        ):
             return False
         _preview_calls.append(now)
         return True
 
+
 from urllib.error import HTTPError
 
-labels = {
-    "fullName": r"name|owner|applicant name|full name",
-    "businessName": r"business name|legal name|trade name|legal name of business",
-    "businessAddress": r"registered address|business address|operating site|address of principal place of business",
-    "panLast4": r"pan(?: ending| number)?",
-    "aadhaarLast4": r"masked ending|aadhaar(?: ending| number)?",
-    "gstin": r"gstin|gst number",
-    "udyam": r"udyam(?: registration number)?",
-    "registrationNumber": r"registration|registration number",
-    "accountHolder": r"account holder(?: name)?",
-    "accountLast4": r"account ending|account number",
-    "dob": r"dob|date of birth",
-    "site": r"site gps",
-}
+from fields import LABELS as labels, parse_page, BUSINESS, GST, PAN
 
 
 def norm(v):
@@ -80,6 +76,7 @@ def report(db, p, uid):
     months = {}
     points = []
     missed = 0
+    identities = []
 
     def finding(title, status, detail, refs):
         checks.append(
@@ -122,6 +119,13 @@ def report(db, p, uid):
         if "gps" in d["media"]:
             points.append(("Image GPS", d["media"]["gps"], ref))
         count = len(facts)
+        cache = d.setdefault("structured_v1", {})
+        if slot not in cache:
+            cache[slot] = [parse_page(pg["text"], slot) for pg in d["pages"]]
+            db.execute(
+                "UPDATE analysis SET result=? WHERE fid=? AND EXISTS(SELECT 1 FROM files WHERE id=? AND uid=?)",
+                (json.dumps(d), f["id"], f["id"], uid),
+            )
         for page in d["pages"] or [
             dict(label="Unavailable", method="Read failed", text="")
         ]:
@@ -136,7 +140,7 @@ def report(db, p, uid):
                     media=d["media"],
                 )
             )
-            low = (page.get("confidence") or 100) < 85
+            low = page.get("confidence") is not None and page["confidence"] < 85
             if low:
                 finding(
                     "OCR confidence",
@@ -144,34 +148,49 @@ def report(db, p, uid):
                     "Check the transcription against the source.",
                     [n],
                 )
+            for key, value, label in (cache[slot][n - ref] if d["pages"] else []):
+                if key == "panFull":
+                    identities.append((slot, value, n, low))
+                    continue
+                if key == "gstin" and re.fullmatch(GST, value) and slot in BUSINESS:
+                    identities.append((slot, value[2:12], n, low))
+                uncertain = low or label == "Possible name"
+                if label == "Possible name":
+                    finding(
+                        "PAN name",
+                        "Review",
+                        "Check the unlabelled name against the original PAN.",
+                        [n],
+                    )
+                if (
+                    key == "businessName"
+                    and slot == "gstFile"
+                    and any(k == "tradeName" for k, _, _ in cache[slot][n - ref])
+                ):
+                    key = "legalName"
+                if key == "tradeName":
+                    key = "businessName"
+                facts.append(
+                    dict(key=key, label=label, value=value, ref=n, uncertain=uncertain)
+                )
+                if key == "site" and coordinates(value):
+                    points.append(("Document location", coordinates(value), n))
+                expected = p.get(key)
+                if (
+                    key == "panLast4"
+                    and slot in BUSINESS
+                    and p.get("businessType") != "Proprietorship"
+                ):
+                    expected = None
+                if expected:
+                    same = norm(value) == norm(expected)
+                    status = "Match" if same and not uncertain else "Review"
+                    reason = f"Declared “{expected}” · Read “{value}”."
+                    if not same and key == "businessAddress":
+                        reason += " Confirm whether the operating site differs from the registered office."
+                    finding(label, status, reason, [n])
             for line in page["text"].splitlines():
                 line = line.strip()
-                if not line:
-                    continue
-                for key, pat in labels.items():
-                    m = re.fullmatch(
-                        "(?:" + pat.replace(" ", r"\s*") + r")\s*[:=-]\s*(.{1,130})",
-                        line,
-                        re.I,
-                    )
-                    if not m:
-                        continue
-                    value = m[1].strip()
-                    if key.endswith("Last4"):
-                        value = norm(value)[-4:].upper()
-                    label = re.split("[:=-]", line, 1)[0].strip()
-                    facts.append(dict(key=key, label=label, value=value, ref=n))
-                    if key == "site" and coordinates(value):
-                        points.append(("Document location", coordinates(value), n))
-                    expected = p.get(key)
-                    if expected:
-                        same = norm(value) == norm(expected)
-                        status = "Match" if same and not low else "Review"
-                        reason = f"Declared “{expected}” · Read “{value}”."
-                        if not same and key == "businessAddress":
-                            reason += " Confirm whether the operating site differs from the registered office."
-                        finding(label, status, reason, [n])
-                    break
                 if slot == "statement" or (
                     slot.startswith("response")
                     and "statement" not in p.get("files", {})
@@ -209,14 +228,49 @@ def report(db, p, uid):
             finding(
                 "Unmapped document",
                 "Review",
-                "No supported field labels read. Check the transcript manually.",
+                "No usable fields found in "
+                + slot.replace("File", "")
+                + ". Check the scan or provide a clearer copy.",
                 [ref],
             )
+    personal = [x for x in identities if x[0] == "panFile"]
+    entity = [x for x in identities if x[0] in BUSINESS]
+    comparable = entity + (
+        personal if p.get("businessType") == "Proprietorship" else []
+    )
+    if entity and len(comparable) > 1:
+        same = len(set(x[1] for x in comparable)) == 1
+        confident = not any(x[3] for x in comparable)
+        finding(
+            "Business PAN comparison",
+            "Match" if same and confident else "Review",
+            (
+                (
+                    "The full PAN agrees across the business records and applicable identity evidence."
+                    if confident
+                    else "Check the low-confidence PAN against the original documents."
+                )
+                if same
+                else "The PANs differ. Check the GST registration and PAN against the original records before proceeding."
+            ),
+            [x[2] for x in comparable],
+        )
+    if len(set(x[1] for x in personal)) > 1:
+        finding(
+            "PAN conflict",
+            "Review",
+            "Multiple PANs were detected on the identity document.",
+            [x[2] for x in personal],
+        )
     for k in labels:
         group = [f for f in facts if f["key"] == k]
+        if k == "panLast4" and p.get("businessType") != "Proprietorship":
+            group = [f for f in group if sources[f["ref"] - 1]["slot"] not in BUSINESS]
         if len({sources[f["ref"] - 1]["id"] for f in group}) < 2:
             continue
-        same = len({norm(f["value"]) for f in group}) == 1
+        same = len({norm(f["value"]) for f in group}) == 1 and not any(
+            f["uncertain"] for f in group
+        )
         finding(
             "Across sources · " + group[0]["label"],
             "Match" if same else "Review",
@@ -376,6 +430,56 @@ def terms(text):
 def answer(q, r, role="lender"):
     """Rank application-local chunks by inverse document frequency. Cite the original pages."""
     words = terms(q)
+    if words & {"pan", "gst", "gstin", "udyam"}:
+        check = next(
+            (x for x in r["checks"] if x["title"] == "Business PAN comparison"), None
+        )
+        if check and (
+            "pan" in words or words & {"compare", "match", "mismatch", "consistent"}
+        ):
+            return dict(
+                text=check["detail"]
+                + (
+                    " This is a consistency check, not issuer verification."
+                    if check["status"] == "Match"
+                    else " Confirm the entity type with the applicant."
+                ),
+                refs=check["refs"],
+                mode="Document comparison",
+            )
+        keys = set()
+        if "pan" in words:
+            keys.add("panLast4")
+        if words & {"gst", "gstin"}:
+            keys.add("gstin")
+        if "udyam" in words:
+            keys.add("udyam")
+        fields = [f for f in r["facts"] if f["key"] in keys]
+        if not fields:
+            return dict(
+                text="I couldn’t reliably read that identifier. Check the original document in Sources and request a clearer copy if needed.",
+                refs=[],
+                mode="Document comparison",
+            )
+        findings = [
+            x
+            for x in r["checks"]
+            if set(x["refs"]) & {f["ref"] for f in fields} and x["status"] == "Review"
+        ]
+        return dict(
+            text="I found "
+            + ", ".join(
+                dict.fromkeys(f["label"] + " ending " + f["value"][-4:] for f in fields)
+            )
+            + ". "
+            + (
+                "Please check this issue: " + findings[0]["detail"]
+                if findings
+                else "Open the source to confirm the value. A full PAN comparison requires comparable records."
+            ),
+            refs=sorted(set(f["ref"] for f in fields)),
+            mode="Document comparison",
+        )
     for options in [
         {"premises", "address", "location", "site", "office", "where"},
         {
@@ -491,6 +595,7 @@ def answer(q, r, role="lender"):
     context = "\n".join(
         line + " " + " ".join(f"[{n}]" for n in ids) for line, ids in ranked
     )
+    context = re.sub(PAN, lambda m: "******" + m[0][-4:], context, flags=re.I)
     reply = dict(
         text=context or "No matching evidence. Try address, name or cash flow.",
         refs=refs,
